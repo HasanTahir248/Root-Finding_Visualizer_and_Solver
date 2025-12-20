@@ -1,0 +1,20 @@
+
+# Root-Finding Visualizer Configuration
+
+# Appearance
+theme: light
+show_grid: true
+plot_dpi: 100
+auto_zoom: true
+
+# Calculation defaults
+default_tolerance: 1.0e-6
+default_max_iterations: 50
+decimal_places: 6
+
+# File paths
+export_directory: ./exports
+
+# Advanced
+numerical_derivative_step: 1.0e-8
+max_function_evaluations: 10000
