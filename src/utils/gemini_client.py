@@ -2,7 +2,7 @@
 Gemini API Client for generating summaries of root-finding results.
 """
 
-import google.generativeai as genai
+from google import genai
 import os
 import yaml
 import logging
@@ -12,13 +12,12 @@ logger = logging.getLogger(__name__)
 class GeminiSummaryClient:
     def __init__(self):
         self.api_key = self._load_api_key()
-        self.model = None
+        self.client = None
         if self.api_key:
             try:
-                genai.configure(api_key=self.api_key)
-                self.model = genai.GenerativeModel('gemini-1.5-flash')
+                self.client = genai.Client(api_key=self.api_key)
             except Exception as e:
-                logger.error(f"Failed to initialize Gemini model: {e}")
+                logger.error(f"Failed to initialize Gemini client: {e}")
 
     def _load_api_key(self):
         # Try environment variable first
@@ -32,7 +31,7 @@ class GeminiSummaryClient:
             if os.path.exists(config_path):
                 with open(config_path, 'r') as f:
                     config = yaml.safe_load(f)
-                    return config.get('gemini_api_key')
+                    return config.get('GEMINI_API_KEY')
         except Exception as e:
             logger.error(f"Error loading API key from config: {e}")
         
@@ -49,14 +48,17 @@ class GeminiSummaryClient:
         Returns:
             str: Summary text or "Summary unavailable" on failure
         """
-        if not self.model:
-            return "Summary unavailable (API key missing or model initialization failed)"
+        if not self.client:
+            return "Summary unavailable (API key missing or client initialization failed)"
 
         try:
             # Prepare the prompt
             prompt = self._prepare_prompt(results, params)
             
-            response = self.model.generate_content(prompt)
+            response = self.client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt
+            )
             if response and response.text:
                 return response.text.strip()
             else:
@@ -67,39 +69,97 @@ class GeminiSummaryClient:
 
     def _prepare_prompt(self, results, params):
         prompt = f"Summarize the following root-finding analysis for the function f(x) = {params.get('function')}.\n\n"
-        prompt += "Context:\n"
+        prompt += "=== CONTEXT ===\n"
+        prompt += f"- Function: f(x) = {params.get('function')}\n"
         prompt += f"- Search Interval: [{params.get('a')}, {params.get('b')}]\n"
         prompt += f"- Tolerance: {params.get('tolerance')}\n"
-        prompt += f"- Max Iterations: {params.get('max_iter')}\n\n"
+        prompt += f"- Maximum Iterations: {params.get('max_iter')}\n\n"
         
-        prompt += "Results & Convergence Logs:\n"
+        prompt += "=== VISUALIZATION ===\n"
+        prompt += f"The graph displays:\n"
+        prompt += f"1. The function curve f(x) = {params.get('function')} plotted over [{params.get('a')}, {params.get('b')}]\n"
+        prompt += f"2. Root approximations for each method shown as distinct markers\n"
+        prompt += f"3. A convergence speed analysis subplot showing error magnitude (log scale) vs iteration count\n"
+        prompt += f"4. Grid lines for easy value reading\n\n"
+        
+        prompt += "=== RESULTS & METHOD ANALYSIS ===\n"
         for method_name, result in results:
-            prompt += f"- Method: {method_name}\n"
+            prompt += f"\n{method_name}:\n"
             if result.get('converged'):
-                prompt += f"  - Status: Converged\n"
-                prompt += f"  - Root: {result.get('root')}\n"
-                prompt += f"  - Total Iterations: {result.get('iterations_count')}\n"
+                prompt += f"  • Status: ✓ Converged\n"
+                prompt += f"  • Root Found: x ≈ {result.get('root'):.10f}\n"
+                prompt += f"  • Total Iterations: {result.get('iterations_count')}\n"
+                prompt += f"  • Final Error: {result.get('error', 'N/A')}\n"
                 
-                # Add some iteration details as \"logs\"
+                # Add convergence behavior details
+                iters = result.get('iterations', [])
+                if iters and len(iters) > 1:
+                    first_error = iters[0].get('error', 'N/A')
+                    last_error = iters[-1].get('error', 'N/A')
+                    prompt += f"  • Convergence Behavior: Started at error {first_error}, ended at {last_error}\n"
+                    prompt += f"  • Convergence Pattern: "
+                    
+                    # Analyze if linear or quadratic convergence
+                    if len(iters) >= 3:
+                        try:
+                            e1 = float(str(iters[0].get('error', '0')).replace('(', '').replace(')', '').split('+')[0])
+                            e2 = float(str(iters[1].get('error', '0')).replace('(', '').replace(')', '').split('+')[0])
+                            e3 = float(str(iters[2].get('error', '0')).replace('(', '').replace(')', '').split('+')[0])
+                            
+                            if e1 > 0 and e2 > 0 and e3 > 0:
+                                ratio1 = e2 / e1
+                                ratio2 = e3 / e2
+                                if ratio2 < ratio1 * 0.5:
+                                    prompt += "Superlinear/Quadratic (error decreases rapidly)\n"
+                                elif ratio1 < 0.5:
+                                    prompt += "Superlinear convergence\n"
+                                else:
+                                    prompt += "Linear convergence\n"
+                            else:
+                                prompt += "Fast convergence\n"
+                        except:
+                            prompt += "Converges efficiently\n"
+                    else:
+                        prompt += "Fast convergence\n"
+                    
+                    # Show iteration snapshot
+                    prompt += "  • Iteration Snapshot:\n"
+                    snapshot_iters = min(3, len(iters))
+                    for i in range(snapshot_iters):
+                        it = iters[i]
+                        val = it.get('c') or it.get('x')
+                        err = it.get('error', 'N/A')
+                        prompt += f"    - Iteration {i+1}: x ≈ {val:.8f}, error = {err}\n"
+                    if len(iters) > snapshot_iters:
+                        prompt += f"    ... ({len(iters) - snapshot_iters} more iterations) ...\n"
+                        last_iter = iters[-1]
+                        val = last_iter.get('c') or last_iter.get('x')
+                        err = last_iter.get('error', 'N/A')
+                        prompt += f"    - Iteration {len(iters)}: x ≈ {val:.8f}, error = {err}\n"
+            else:
+                prompt += f"  • Status: ✗ Failed to converge\n"
+                prompt += f"  • Reason: {result.get('error', 'Unknown error')}\n"
                 iters = result.get('iterations', [])
                 if iters:
-                    prompt += "  - Convergence Log (First 3 and Last 3 iterations):\n"
-                    log_entries = []
-                    for i, it in enumerate(iters):
-                        if i < 3 or i >= len(iters) - 3:
-                            val = it.get('c') or it.get('x')
-                            err = it.get('error', 'N/A')
-                            log_entries.append(f"    Iter {i+1}: x={val:.6f}, error={err}")
-                    prompt += "\n".join(log_entries) + "\n"
-            else:
-                prompt += f"  - Status: Failed to converge\n"
-                prompt += f"  - Reason: {result.get('error', 'Unknown error')}\n"
+                    prompt += f"  • Iterations Performed: {len(iters)}\n"
         
-        prompt += "\nGraph Description:\n"
-        prompt += f"The graph shows the function f(x) = {params.get('function')} over the interval [{params.get('a')}, {params.get('b')}]. "
-        prompt += "It also plots the root approximations for each method and a convergence speed analysis (error vs iteration) on a log scale.\n"
+        prompt += "\n=== PERFORMANCE SUMMARY ===\n"
+        # Identify best method
+        converged_results = [(name, res) for name, res in results if res.get('converged')]
+        if converged_results:
+            prompt += "Converged Methods: "
+            best_method = min(converged_results, key=lambda x: x[1].get('iterations_count', float('inf')))
+            prompt += f"{', '.join([name for name, _ in converged_results])}\n"
+            prompt += f"Most Efficient: {best_method[0]} ({best_method[1].get('iterations_count')} iterations)\n"
+        else:
+            prompt += "No methods converged with the given parameters.\n"
         
-        prompt += ("\nPlease provide a concise summary of the performance and accuracy of the methods used. "
-                   "Mention which method performed best if multiple were used. Keep it professional and technical. "
-                   "Limit your summary to a maximum of 200 words (preferably between 150 and 200 words). If the summary would be shorter, do not pad with unnecessary text.")
+        prompt += "\n=== ANALYSIS REQUEST ===\n"
+        prompt += ("Please provide a concise, technical summary that:\n"
+                   "1. Describes the function behavior in the given interval\n"
+                   "2. Explains which root-finding method(s) worked best and why\n"
+                   "3. Compares convergence efficiency if multiple methods were used\n"
+                   "4. Provides insights into the convergence characteristics\n"
+                   "5. Mentions the visualization aspects (function curve, error decay, etc.)\n"
+                   "Keep the summary professional, between 150-250 words. Avoid padding with unnecessary text.")
         return prompt

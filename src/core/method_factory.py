@@ -8,7 +8,7 @@ import math
 class BisectionMethod(RootFindingMethod):
     """Bisection method implementation"""
     
-    def get_name(self):
+    def get_name(self): # pyright: ignore[reportIncompatibleMethodOverride]
         return "Bisection"
     
     def solve(self, f, params):
