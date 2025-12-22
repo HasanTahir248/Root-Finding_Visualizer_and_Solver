@@ -7,12 +7,16 @@ Modern, card-based layout using CustomTkinter
 import customtkinter as ctk
 from src.gui.styles import AppTheme
 
-class ResultsPanel(ctk.CTkFrame):
-    """Panel for displaying results and iteration data"""
+class ResultsWindow(ctk.CTkToplevel):
+    """Window for displaying results and iteration data"""
     
-    def __init__(self, parent):
-        super().__init__(parent, fg_color="transparent")
-        self.results = []
+    def __init__(self, parent, results=None):
+        super().__init__(parent)
+        self.title("Calculation Results & Iterations")
+        self.geometry("800x700")
+        self.configure(fg_color=AppTheme.BG_COLOR)
+        
+        self.results = results or []
         
         # Main Layout
         self.grid_columnconfigure(0, weight=1)
@@ -20,7 +24,7 @@ class ResultsPanel(ctk.CTkFrame):
         
         # Header
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        header.grid(row=0, column=0, sticky="ew", padx=20, pady=(20, 10))
         
         ctk.CTkLabel(
             header, 
@@ -33,29 +37,80 @@ class ResultsPanel(ctk.CTkFrame):
             header,
             text="Export CSV",
             font=AppTheme.small_font(),
-            height=24,
-            width=80,
+            height=30,
+            width=100,
             command=self.export_to_csv,
-            state="disabled"
+            state="normal" if self.results else "disabled"
         )
         self.btn_export.pack(side="right")
+
+        # Export LaTeX Button
+        self.btn_export_latex = ctk.CTkButton(
+            header,
+            text="Export LaTeX",
+            font=AppTheme.small_font(),
+            height=30,
+            width=100,
+            command=self.export_to_latex,
+            state="normal" if self.results else "disabled"
+        )
+        self.btn_export_latex.pack(side="right", padx=(0, 10))
         
-        # Scrollable Content Area (Replaces Treeview)
+        # Scrollable Content Area
         self.content_area = ctk.CTkScrollableFrame(
             self,
             fg_color="transparent",
             label_text=""
         )
-        self.content_area.grid(row=1, column=0, sticky="nsew")
+        self.content_area.grid(row=1, column=0, sticky="nsew", padx=20, pady=(0, 20))
         self.content_area.grid_columnconfigure(0, weight=1)
         
-        # Initial State
-        self.clear()
+        # Display results if provided
+        if self.results:
+            self.display_results(self.results)
+        else:
+            self.clear()
+            
+        # Focus and lift - ensure window comes to front
+        self.transient(parent)  # Make it stay on top of parent
+        self.grab_set()  # Make it modal-like but not blocking
+        self.after(50, self.lift)
+        self.after(100, self.focus_force)
+        self.after(150, lambda: self.attributes('-topmost', True))
+        self.after(200, lambda: self.attributes('-topmost', False))
+
+    def export_to_latex(self):
+        """Export current results to LaTeX code"""
+        from tkinter import filedialog, messagebox
+        from src.utils.latex_export import results_to_latex
+        if not self.results:
+            return
+        filename = filedialog.asksaveasfilename(
+            defaultextension='.tex',
+            filetypes=[('LaTeX files', '*.tex'), ('All files', '*.*')]
+        )
+        if not filename:
+            return
+        try:
+            # Try to get function expression if available
+            function_expr = None
+            if hasattr(self.master, 'input_panel'):
+                try:
+                    function_expr = self.master.input_panel.func_entry.get()
+                except Exception:
+                    pass
+            latex_code = results_to_latex(self.results, function_expr)
+            with open(filename, 'w', encoding='utf-8') as f:
+                f.write(latex_code)
+            messagebox.showinfo("Export Success", "Results exported as LaTeX successfully.")
+        except Exception as e:
+            messagebox.showerror("Export Error", f"Failed to export LaTeX:\n{str(e)}")
         
     def display_results(self, results):
         """Display list of results"""
         self.results = results
         self.btn_export.configure(state="normal")
+        self.btn_export_latex.configure(state="normal")
         
         # Clear previous content
         for widget in self.content_area.winfo_children():
@@ -117,43 +172,51 @@ class ResultsPanel(ctk.CTkFrame):
             text_color=AppTheme.TEXT_SECONDARY
         ).pack(anchor="w")
         
-        # --- Iteration Table (Collapsible) ---
-        # We'll show the first few and last few iterations, or a button to expand
-        # For now, let's just show a simple table-like grid for all iterations if < 20, else abbreviated
-        
+        # --- Iteration Table ---
         iterations = result.get('iterations', [])
         if not iterations:
             return
 
-        table_frame = ctk.CTkFrame(card, fg_color="#f1f5f9", corner_radius=5)
-        table_frame.pack(fill="x", padx=15, pady=(0, 15))
+        # Container frame
+        table_container = ctk.CTkFrame(card, fg_color="transparent")
+        table_container.pack(fill="x", padx=15, pady=(0, 15))
+        
+        # Determine if scrollable is needed
+        if len(iterations) > 10:
+            # Use scrollable frame for more than 10 iterations
+            table_frame = ctk.CTkScrollableFrame(
+                table_container, 
+                fg_color="#f1f5f9", 
+                corner_radius=5,
+                height=250  # Fixed height for scrollable area
+            )
+            table_frame.pack(fill="x")
+        else:
+            # Use regular frame for 10 or fewer iterations
+            table_frame = ctk.CTkFrame(table_container, fg_color="#f1f5f9", corner_radius=5)
+            table_frame.pack(fill="x")
         
         # Table Header
         headers = ["Iter", "x_new", "Error"]
-        # Different methods have different keys (a, b, c vs x, etc)
-        # We normalize for display: always show iteration, estimate, error
+        
+        header_frame = ctk.CTkFrame(table_frame, fg_color="transparent")
+        header_frame.pack(fill="x", padx=5, pady=5)
         
         for i, h in enumerate(headers):
+            col_frame = ctk.CTkFrame(header_frame, fg_color="transparent")
+            col_frame.pack(side="left", fill="x", expand=True)
             ctk.CTkLabel(
-                table_frame, 
+                col_frame, 
                 text=h, 
                 font=("Consolas", 11, "bold"),
-                text_color=AppTheme.TEXT_SECONDARY
-            ).grid(row=0, column=i, sticky="ew", padx=5, pady=5)
-        
-        table_frame.grid_columnconfigure(0, weight=1)
-        table_frame.grid_columnconfigure(1, weight=2)
-        table_frame.grid_columnconfigure(2, weight=2)
+                text_color=AppTheme.TEXT_SECONDARY,
+                anchor="w"
+            ).pack(side="left", padx=5)
 
-        # Table Rows
-        display_rows = iterations
-        MAX_ROWS = 10
-        if len(iterations) > MAX_ROWS:
-            display_rows = iterations[:5] + [{'iter': '...', 'x': '...', 'error': '...'}] + iterations[-5:]
-            
-        for i, row_data in enumerate(display_rows):
+        # Table Rows - Show all iterations
+        for row_data in iterations:
             # Extract normalized data
-            iter_num = row_data.get('iter', i+1)
+            iter_num = row_data.get('iter', 0)
             
             # Determine estimate key
             val = row_data.get('x') if 'x' in row_data else row_data.get('c')
@@ -169,15 +232,26 @@ class ResultsPanel(ctk.CTkFrame):
             else: err_str = str(err)
             
             # Draw row
-            r = i + 1
-            ctk.CTkLabel(table_frame, text=str(iter_num), font=("Consolas", 11)).grid(row=r, column=0, pady=2)
-            ctk.CTkLabel(table_frame, text=val_str, font=("Consolas", 11)).grid(row=r, column=1, pady=2)
-            ctk.CTkLabel(table_frame, text=err_str, font=("Consolas", 11)).grid(row=r, column=2, pady=2)
+            row_frame = ctk.CTkFrame(table_frame, fg_color="transparent")
+            row_frame.pack(fill="x", padx=5, pady=2)
+            
+            col1 = ctk.CTkFrame(row_frame, fg_color="transparent")
+            col1.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(col1, text=str(iter_num), font=("Consolas", 11), anchor="w").pack(side="left", padx=5)
+            
+            col2 = ctk.CTkFrame(row_frame, fg_color="transparent")
+            col2.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(col2, text=val_str, font=("Consolas", 11), anchor="w").pack(side="left", padx=5)
+            
+            col3 = ctk.CTkFrame(row_frame, fg_color="transparent")
+            col3.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(col3, text=err_str, font=("Consolas", 11), anchor="w").pack(side="left", padx=5)
 
     def clear(self):
         """Clear results"""
         self.results = []
         self.btn_export.configure(state="disabled")
+        self.btn_export_latex.configure(state="disabled")
         for widget in self.content_area.winfo_children():
             widget.destroy()
         
